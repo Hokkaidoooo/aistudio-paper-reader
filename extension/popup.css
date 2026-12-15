@@ -6,8 +6,8 @@ header p { margin: 1px 0 0; color: #626a60; font-size: 12px; }
 #status { min-height: 44px; margin: 0 0 14px; }
 #status[data-error] { color: #9a382d; }
 .actions { display: grid; gap: 10px; }
-button { width: 100%; min-height: 43px; border: 1px solid #49694e; border-radius: 9px; background: #49694e; color: #fff; font: inherit; cursor: pointer; }
-button + button { background: #e9ecdf; color: #233c31; border-color: #d7d9cb; }
+button { width: 100%; min-height: 43px; border: 1px solid #d7d9cb; border-radius: 9px; background: #e9ecdf; color: #233c31; font: inherit; cursor: pointer; }
+button.primary { border-color: #49694e; background: #49694e; color: #fff; }
 button:disabled { opacity: .5; cursor: default; }
 button:enabled:hover { filter: brightness(.94); }
 button:focus-visible, a:focus-visible { outline: 3px solid #849e75; outline-offset: 3px; }

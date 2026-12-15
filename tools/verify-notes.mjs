@@ -491,7 +491,7 @@ async function verifyDirectoryWrites({ check, syntheticPage, artifactDir }) {
         }
     });
 
-    await check('目录授权等待期间禁用操作并拒绝重复点击，授权完成后仅写入一个文件', async () => {
+    await check('目录授权等待期间禁用保存操作，授权完成后只写入一个文件', async () => {
         const page = await syntheticPage(null, '/prompts/directory-busy', { localFile: true });
         try {
             await installPicker(page);
@@ -506,24 +506,41 @@ async function verifyDirectoryWrites({ check, syntheticPage, artifactDir }) {
             await page.locator(ids.download).click();
             await page.waitForFunction(() => typeof window.__releaseNotePermission === 'function');
             assert(await page.locator(ids.save).isDisabled());
-            assert.equal(await page.locator(ids.download).getAttribute('aria-disabled'), 'true');
-            await page.locator(ids.download).evaluate(anchor => anchor.click());
+            assert(await page.locator(ids.download).isDisabled());
             assert.equal(await page.evaluate(() => window.__notePermissionCalls.length), 1, '忙状态重复请求写入授权');
             await page.evaluate(() => window.__releaseNotePermission());
             await page.waitForFunction(() => document.querySelector('#air-reader-controls').shadowRoot.querySelector('#note-status').textContent.includes('已保存并核对'));
             assert.equal(await page.evaluate(() => window.__noteFileCalls.filter(call => call.create).length), 1);
             assert(await page.locator(ids.save).isEnabled());
-            assert.equal(await page.locator(ids.download).getAttribute('aria-disabled'), 'false');
+            assert(await page.locator(ids.download).isEnabled());
         } finally {
             await page.close();
         }
     });
 }
 
-async function downloadMarkdown(page, scratch, name) {
-    const pending = page.waitForEvent('download');
-    await page.locator(ids.download).click();
-    const download = await pending;
+async function downloadMarkdown(page, scratch, name, { activation = 'mouse' } = {}) {
+    const pending = page.waitForEvent('download', { timeout: 10000 });
+    if (activation === 'mouse') await page.locator(ids.download).click();
+    else if (activation === 'keyboard') {
+        await page.locator(ids.download).focus();
+        await page.keyboard.press('Enter');
+    } else throw new Error(`未知 Markdown 下载操作：${activation}`);
+    let download;
+    try {
+        download = await pending;
+    } catch (error) {
+        if (error.name !== 'TimeoutError') throw error;
+        const state = await page.locator(ids.download).evaluate(link => {
+            const root = link.getRootNode();
+            return {
+                disabled: link.disabled,
+                status: root.getElementById('note-status').textContent,
+                error: root.getElementById('note-error').textContent
+            };
+        });
+        throw new Error(`Markdown 下载未开始：${JSON.stringify(state)}`, { cause: error });
+    }
     assert.equal(await download.failure(), null, 'Markdown 下载失败');
     assert.match(download.suggestedFilename(), /\.md$/i);
     const savedPath = path.join(scratch, name);
@@ -750,7 +767,11 @@ export async function verifyQuestionInputs({ context, check, syntheticPage, arti
         await questionInputFixture(page, questions);
         await check('已发送问题读取文本框当前值，三种正文容器均可默认载入与键盘切换', async () => {
             await openNotes(page);
-            assert.deepEqual(await page.locator(ids.answer).locator('option').allTextContents(), ['第 1 对问答', '第 2 对问答', '第 3 对问答']);
+            const labels = await page.locator(ids.answer).locator('option').allTextContents();
+            assert.equal(labels.length, questions.length);
+            for (const [index, question] of questions.entries()) {
+                assert(labels[index].startsWith(`第 ${index + 1} 对 · ${question.text.split(/\r?\n/)[0]}`));
+            }
             const assertSelected = async index => {
                 assert.equal(await page.locator(ids.answer).inputValue(), String(index), '选择后未保留对应问答选项');
                 assert(await page.locator(ids.error).isHidden(), '有效文本框问题被错误拒绝');
@@ -938,7 +959,7 @@ export async function verifyPickerReceiver({ check, syntheticPage, scratch }) {
                 assert.equal(saved.calls[0].id, 'air-note-directory');
                 assert.equal(saved.calls[0].mode, 'readwrite');
                 assert.equal(await page.locator(ids.save).isEnabled(), true);
-                assert.equal(await page.locator(ids.download).getAttribute('aria-disabled'), 'false');
+                assert(await page.locator(ids.download).isEnabled());
                 assert.deepEqual(await noteDraft(page), before, '保存流程改变了草稿');
                 assert.equal(downloads.length, 0, '目录写入流程不应自动改用浏览器下载');
                 if (mode !== 'cancel' && mode !== 'denied') {
@@ -996,7 +1017,11 @@ export async function verifyNotes({ context, check, syntheticPage, artifactDir, 
         const original = await page.locator('ms-autoscroll-container').innerHTML();
         await check('三对问答准确配对，嵌套容器与思考分块不增加选项，默认最后一对', async () => {
             await openNotes(page);
-            assert.deepEqual(await page.locator(ids.answer).locator('option').allTextContents(), ['第 1 对问答', '第 2 对问答', '第 3 对问答']);
+            const labels = await page.locator(ids.answer).locator('option').allTextContents();
+            assert.equal(labels.length, 3);
+            assert.match(labels[0], /^第 1 对 · 第一对问题/);
+            assert.match(labels[1], /^第 2 对 · 第二对问题/);
+            assert.match(labels[2], /^第 3 对 · 第三对问题/);
             assert.equal(await page.locator(ids.answer).inputValue(), '2');
             assert.equal(await page.locator('#note-load').count(), 0, '不应保留额外读取步骤');
             const body = await page.locator(ids.body).inputValue();
@@ -1053,6 +1078,22 @@ export async function verifyNotes({ context, check, syntheticPage, artifactDir, 
             }
             assert.equal(await page.locator('ms-autoscroll-container').innerHTML(), original);
             await page.screenshot({ path: path.join(artifactDir, '问答自动载入.png') });
+        });
+        await check('只改标题后重开会保留标题并更新尚未编辑的回答正文', async () => {
+            await page.locator(ids.title).fill('自定义标题保留');
+            await page.locator('ms-chat-turn[data-turn-role="Model"] .turn-content').last().evaluate(content => {
+                const chunk = document.createElement('ms-text-chunk');
+                const markdown = document.createElement('ms-cmark-node');
+                const paragraph = document.createElement('p');
+                paragraph.textContent = '流式回答后来补充的内容';
+                markdown.append(paragraph);
+                chunk.append(markdown);
+                content.append(chunk);
+            });
+            await page.locator('#note-close').click();
+            await openNotes(page);
+            assert.equal(await page.locator(ids.title).inputValue(), '自定义标题保留');
+            assert((await page.locator(ids.body).inputValue()).includes('流式回答后来补充的内容'));
         });
         await check('用户编辑后关闭重开保留草稿，取消切换恢复原选项与完整草稿', async () => {
             await page.locator(ids.body).fill('# 我的整理\n\n这是手动整理后的笔记。\n');
@@ -1257,10 +1298,30 @@ export async function verifyNotes({ context, check, syntheticPage, artifactDir, 
             assert(await failed.locator(ids.error).isVisible());
             assert.match(await failed.locator(ids.error).textContent(), /正文|内容|结构/);
             assert.deepEqual(await noteDraft(failed), before, '提取失败破坏了之前的草稿或选择');
+            await failed.locator(ids.dialog).evaluate(dialog => {
+                const root = dialog.getRootNode();
+                root.__downloadPointerEvents = [];
+                for (const type of ['pointerdown', 'pointerup', 'click']) {
+                    root.addEventListener(type, event => {
+                        if (event.composedPath()[0]?.id !== 'note-download') return;
+                        const button = root.getElementById('note-download');
+                        root.__downloadPointerEvents.push({
+                            type, target: event.composedPath()[0].id,
+                            top: button.getBoundingClientRect().top
+                        });
+                    }, true);
+                }
+            });
             const file = await downloadMarkdown(failed, scratch, 'failed-pair-retained-smoke.md');
+            const pointerEvents = await failed.locator(ids.dialog).evaluate(dialog => dialog.getRootNode().__downloadPointerEvents);
+            assert.deepEqual(pointerEvents.map(event => event.type), ['pointerdown', 'pointerup', 'click']);
+            assert(pointerEvents.every(event => event.target === 'note-download'), '鼠标事件未完整到达下载按钮');
+            assert.equal(pointerEvents[0].top, pointerEvents[1].top, '失焦或状态更新移动了按下与松开之间的下载按钮');
             assert(file.text.includes('/prompts/failed-pair-change'));
             assert(file.text.includes('失败时保留的完整正文'));
             assert(!file.text.includes('Model 9:25 PM'));
+            const keyboardFile = await downloadMarkdown(failed, scratch, 'failed-pair-keyboard-smoke.md', { activation: 'keyboard' });
+            assert(keyboardFile.text.includes('失败时保留的完整正文'));
         } finally {
             await failed.close();
         }
@@ -1324,7 +1385,9 @@ export async function verifyNotes({ context, check, syntheticPage, artifactDir, 
             try {
                 await replaceMessageSequence(boundary, messages);
                 await openNotes(boundary);
-                assert.deepEqual(await boundary.locator(ids.answer).locator('option').allTextContents(), ['第 1 对问答']);
+                const labels = await boundary.locator(ids.answer).locator('option').allTextContents();
+                assert.equal(labels.length, 1);
+                assert.match(labels[0], /^第 1 对 · /);
                 assert(await boundary.locator(ids.error).isHidden(), '有效问答被错误拒绝');
                 const body = await boundary.locator(ids.body).inputValue();
                 assert(body.includes(question) && body.includes(answer), '对应问题或回答丢失');

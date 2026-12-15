@@ -315,7 +315,6 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
     button:disabled { cursor: default; opacity: .55; }
     .launcher { display: flex; align-items: center; gap: 8px; min-height: 42px; padding: 8px 15px; border: 1px solid var(--border); border-radius: 24px; background: var(--paper); color: var(--title); box-shadow: 0 3px 16px #00000012; }
     .leaf { width: 11px; height: 15px; border-radius: 9px 2px 9px 2px; background: var(--accent); transform: rotate(24deg); }
-    .launcher[aria-pressed="false"] .leaf { background: var(--muted); }
     .panel { position: absolute; left: 0; bottom: 54px; width: min(460px, calc(100vw - 36px)); max-height: calc(100dvh - 86px); overflow-y: auto; overscroll-behavior: contain; padding: 14px; border: 1px solid var(--border); border-radius: 14px; background: var(--paper); box-shadow: 0 10px 40px #00000020; }
     .panel > header { align-items: center; margin-bottom: 10px; }
     .panel-content { display: grid; grid-template-columns: 168px minmax(0, 1fr); gap: 18px; }
@@ -364,10 +363,10 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
     .note-dialog textarea { min-height: 250px; resize: vertical; font: 14px/1.65 Consolas, "Microsoft YaHei", monospace; tab-size: 4; }
     .note-dialog .check { margin: 0; }
     .note-dialog .actions { margin: 0; padding: 0; border: 0; flex-wrap: wrap; }
-    .note-dialog .actions a { display: grid; place-items: center; flex: 1; min-height: 36px; padding: 6px 12px; color: var(--text); text-decoration: none; border: 1px solid var(--border); border-radius: 8px; }
-    .note-dialog .actions a:hover { background: var(--soft); }
-    .note-dialog .actions button, .note-dialog .actions a { white-space: nowrap; }
-    .note-dialog .actions button:disabled, .note-dialog .actions a[aria-disabled="true"] { opacity: .6; cursor: wait; }
+    .note-dialog .actions .download-note { display: grid; place-items: center; flex: 1; min-height: 36px; padding: 6px 12px; color: var(--text); border: 1px solid var(--border); border-radius: 8px; background: transparent; }
+    .note-dialog .actions .download-note:hover { background: var(--soft); }
+    .note-dialog .actions button { white-space: nowrap; }
+    .note-dialog .actions button:disabled { opacity: .6; cursor: wait; }
     .note-destination { font-size: 12px; color: var(--muted); overflow-wrap: anywhere; }
     .note-dialog .status { color: var(--text); }
     .note-dialog summary { cursor: pointer; color: var(--muted); }
@@ -800,7 +799,8 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
     const noteWarning = element('p', { id: 'note-warning', class: 'error', role: 'alert', hidden: '' });
     const noteDestination = element('p', { class: 'note-destination' });
     const noteSave = element('button', { id: 'note-save', type: 'button', class: 'primary' }, ['选择保存位置']);
-    const noteDownload = element('a', { id: 'note-download', href: '#', download: '' }, ['下载 Markdown']);
+    const noteDownload = element('button', { id: 'note-download', type: 'button', class: 'download-note' }, ['下载 Markdown']);
+    const noteFileLink = element('a', { id: 'note-file-download', href: '#', download: '', hidden: '' });
     const noteClose = element('button', { id: 'note-close', type: 'button', class: 'close', 'aria-label': '关闭记录' }, ['×']);
     const noteBlogFields = element('div', { class: 'note-grid', hidden: '' }, [noteField('博客摘要', noteDescription, true), noteField('文章分类', noteCategory)]);
     const noteDialog = element('section', { id: 'note-dialog', class: 'note-dialog', role: 'dialog', 'aria-modal': 'false', 'aria-labelledby': 'note-heading', hidden: '' }, [
@@ -815,11 +815,11 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
         noteStatus,
         element('p', { class: 'note-destination' }, ['关闭面板会保留这份草稿；刷新或关闭网页前请保存。'])
     ]);
-    shadow.append(noteDialog);
+    shadow.append(noteDialog, noteFileLink);
     let noteRecords = [];
     let notePairWarnings = [];
     let noteSnapshot = null;
-    let noteDirty = false;
+    const noteEditedFields = new Set();
     let noteBusy = false;
     let noteDirectory = null;
     let noteDownloadUrl = '';
@@ -858,16 +858,29 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
         const result = conversationPairs();
         noteRecords = result.pairs;
         notePairWarnings = result.warnings;
-        noteAnswer.replaceChildren(...noteRecords.map((_pair, index) =>
-            element('option', { value: index }, [`第 ${index + 1} 对问答`])));
+        noteAnswer.replaceChildren(...noteRecords.map((pair, index) => {
+            let preview;
+            try {
+                preview = extractMessage(pair.question, 'user').body
+                    .replace(/^#{1,6}\s+/gm, '')
+                    .replace(/\s+/g, ' ')
+                    .trim();
+            } catch (error) {
+                console.error('[纸间阅读·问答列表]', error);
+                preview = `问题暂不可预览：${error.message}`;
+            }
+            const characters = [...preview];
+            const excerpt = characters.length > 56 ? `${characters.slice(0, 56).join('')}…` : preview;
+            return element('option', { value: index }, [`第 ${index + 1} 对 · ${excerpt}`]);
+        }));
         noteAnswer.disabled = noteRecords.length === 0;
         if (!noteRecords.length) noteAnswer.append(element('option', { value: '' }, ['当前没有识别到成对的问答']));
         else if (noteSnapshot) restoreNoteSelection();
         else noteAnswer.value = String(noteRecords.length - 1);
     }
 
-    function readSelectedPair() {
-        if (noteDirty && !window.confirm('切换问答会替换这份草稿中的修改，是否继续？')) {
+    function readSelectedPair({ refresh = false } = {}) {
+        if (!refresh && noteEditedFields.size && !window.confirm('切换问答会替换这份草稿中的修改，是否继续？')) {
             restoreNoteSelection();
             return;
         }
@@ -878,10 +891,11 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
             if (!pair?.question.isConnected || !pair.answers.every(turn => turn.isConnected) || !isReadingRoute()) {
                 throw new Error('所选问答已不在当前页面，请关闭并重新打开记录面板。');
             }
+            const preserveEdits = refresh && noteSnapshot?.question === pair.question;
             const result = extractPair(pair);
             const now = new Date();
             noteSnapshot = {
-                date: localDate(now),
+                date: preserveEdits ? noteSnapshot.date : localDate(now),
                 source: noteSourceUrl(),
                 index: index + 1,
                 question: pair.question
@@ -890,14 +904,20 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
             const title = result.answer.match(/^#{1,6} ([^\n]+)/m)?.[1]
                 .replace(/\\([\\`*_\[\]{}$|~#=])/g, '$1')
                 .replace(/&(amp|lt|gt|#91|#93);/g, (_match, entity) => ({ amp: '&', lt: '<', gt: '>', '#91': '[', '#93': ']' })[entity]);
-            noteTitle.value = (title || `AI Studio 笔记 ${noteSnapshot.date}`).slice(0, 100);
-            noteDescription.value = '';
-            noteBody.value = result.body;
-            noteDirty = false;
+            if (!preserveEdits || !noteEditedFields.has(noteTitle.id)) {
+                noteTitle.value = (title || `AI Studio 笔记 ${noteSnapshot.date}`).slice(0, 100);
+            }
+            if (!preserveEdits || !noteEditedFields.has(noteDescription.id)) noteDescription.value = '';
+            if (!preserveEdits || !noteEditedFields.has(noteBody.id)) noteBody.value = result.body;
+            if (!preserveEdits) {
+                noteEditedFields.clear();
+            }
             const warnings = [...notePairWarnings, ...result.warnings];
             noteWarning.textContent = warnings.join('；');
             noteWarning.hidden = !warnings.length;
-            noteStatus.textContent = `已载入第 ${noteSnapshot.index} 对问答，包含你的问题和 AI 回答。生成结束后可重新打开面板更新未编辑的正文。`;
+            noteStatus.textContent = preserveEdits
+                ? `已更新第 ${noteSnapshot.index} 对问答，并保留你手动修改的字段。`
+                : `已载入第 ${noteSnapshot.index} 对问答，包含你的问题和 AI 回答。生成结束后可重新打开面板更新未编辑的正文。`;
             refreshNotePreview();
         } catch (error) {
             restoreNoteSelection();
@@ -952,7 +972,7 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
             : '下载位置：浏览器默认下载目录。当前浏览器不支持选择文件夹。';
         noteSave.textContent = noteDirectory ? '更改保存位置' : '选择保存位置';
         noteSave.disabled = !supported || noteBusy;
-        noteDownload.setAttribute('aria-disabled', String(noteBusy));
+        noteDownload.disabled = noteBusy;
     }
 
     function setNoteBusy(busy) {
@@ -965,7 +985,7 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
         collectNotePairs();
         noteDialog.hidden = false;
         updateNoteDestination();
-        if (!noteDirty && noteAnswer.value !== '') readSelectedPair();
+        if (noteAnswer.value !== '') readSelectedPair({ refresh: true });
         else if (!noteSnapshot) showNoteError(new Error(['当前没有识别到成对的问答，请等待回答显示后重新打开。', ...notePairWarnings].join(' ')));
         else noteStatus.textContent = `已保留先前第 ${noteSnapshot.index} 对问答的草稿与来源；选择问答即可更换正文。`;
         noteClose.focus();
@@ -1057,20 +1077,21 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
 
     shadow.getElementById('reader-record').addEventListener('click', openNoteDialog);
     noteClose.addEventListener('click', closeNoteDialog);
-    noteAnswer.addEventListener('change', readSelectedPair);
+    noteAnswer.addEventListener('change', () => readSelectedPair());
     noteSave.addEventListener('click', chooseNoteDirectory);
-    noteFormat.addEventListener('change', () => { updateNoteFormat(); noteDirty = true; });
+    noteFormat.addEventListener('change', updateNoteFormat);
     noteDetails.addEventListener('toggle', refreshNotePreview);
-    noteDialog.addEventListener('input', event => {
+    function markNoteEdited(event) {
         if (event.target === noteAnswer) return;
-        noteDirty = true;
+        if (!event.target.id) return;
+        noteEditedFields.add(event.target.id);
         clearNoteError();
         refreshNotePreview();
-    });
-    noteDownload.addEventListener('click', async event => {
-        if (noteBusy) { event.preventDefault(); return; }
+    }
+    noteDialog.addEventListener('input', markNoteEdited);
+    noteDownload.addEventListener('click', async () => {
+        if (noteBusy) return;
         if (noteDirectory) {
-            event.preventDefault();
             await saveNoteFile();
             return;
         }
@@ -1079,10 +1100,12 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
             const file = buildNoteFile();
             if (noteDownloadUrl) URL.revokeObjectURL(noteDownloadUrl);
             noteDownloadUrl = URL.createObjectURL(new Blob([file.content], { type: 'text/markdown;charset=utf-8' }));
-            noteDownload.href = noteDownloadUrl;
-            noteDownload.download = file.filename;
+            noteFileLink.href = noteDownloadUrl;
+            noteFileLink.download = file.filename;
+            // 保持在按钮的用户激活期间启动浏览器下载。
+            noteFileLink.click();
             noteStatus.textContent = '已发起 Markdown 下载，位置为浏览器默认下载目录，请在下载列表确认完成。';
-        } catch (error) { event.preventDefault(); showNoteError(error); }
+        } catch (error) { showNoteError(error); }
     });
     shadow.getElementById('note-copy').addEventListener('click', async () => {
         clearNoteError();
@@ -1139,7 +1162,6 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
         shadow.getElementById('reader-font').value = settings.font;
         shadow.getElementById('reader-wrap').checked = settings.wrapCode;
         shadow.getElementById('reader-toggle').textContent = settings.enabled ? '恢复原版' : '开启阅读';
-        launcher.setAttribute('aria-pressed', String(settings.enabled));
         const error = shadow.getElementById('reader-error');
         error.hidden = !storageError;
         error.textContent = storageError;
@@ -1192,15 +1214,26 @@ ${ACTIVE} ${MODEL} ::selection { background: var(--air-selection); color: var(--
     shadow.getElementById('reader-toggle').addEventListener('click', () => saveSettings({ enabled: !settings.enabled }));
     shadow.getElementById('reader-reset').addEventListener('click', () => saveSettings({ ...DEFAULTS }));
     chrome.runtime.onMessage.addListener((message, _sender, respond) => {
-        if (!['air:get-state', 'air:open-settings', 'air:record-note'].includes(message?.type)) return;
+        if (!['air:get-state', 'air:open-settings', 'air:record-note', 'air:toggle-reading'].includes(message?.type)) return;
         updateRoute();
         if (!isReadingRoute()) {
             respond({ ok: false, error: '请先打开 AI Studio 的对话页面。' });
             return;
         }
+        if (message.type === 'air:toggle-reading') {
+            if (storageError) {
+                respond({ ok: false, error: `阅读设置保存不可用。${storageError}` });
+                return;
+            }
+            saveSettings({ enabled: !settings.enabled }).then(() => {
+                if (storageError) respond({ ok: false, error: storageError, enabled: settings.enabled });
+                else respond({ ok: true, enabled: settings.enabled });
+            });
+            return true;
+        }
         if (message.type === 'air:open-settings') setPanelOpen(true);
         if (message.type === 'air:record-note') openNoteDialog();
-        respond({ ok: true, enabled: settings.enabled });
+        respond({ ok: true, enabled: settings.enabled, error: storageError });
     });
     document.addEventListener('keydown', event => {
         if (event.key === 'Escape' && !noteDialog.hidden) { closeNoteDialog(); return; }

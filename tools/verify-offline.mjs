@@ -149,10 +149,12 @@ async function shellAppearance(page) {
 }
 
 try {
-    await check('扩展仅匹配 AI Studio、只申请本地设置权限，阅读源码没有网络或自动操作代码', async () => {
-        for (const expression of [/\bfetch\s*\(/, /\bXMLHttpRequest\b/, /\bWebSocket\s*\(/, /\bEventSource\s*\(/, /\bsendBeacon\s*\(/, /GM[_.]xml[Hh]ttpRequest/, /@(?:connect|require|resource|downloadURL|updateURL)\b/, /(?:https?:)?\/\/[^\s]+\.(?:woff2?|ttf|css)(?:\s|['"])/, /\b(?:setInterval|setTimeout)\s*\(/, /(?:cookie|access_token|authorization)/i, /\.(?:fetch|reload|submit|click)\s*\(/]) {
+    await check('扩展仅匹配 AI Studio、只申请本地设置权限，下载由用户操作启动且不发网络请求', async () => {
+        for (const expression of [/\bfetch\s*\(/, /\bXMLHttpRequest\b/, /\bWebSocket\s*\(/, /\bEventSource\s*\(/, /\bsendBeacon\s*\(/, /GM[_.]xml[Hh]ttpRequest/, /@(?:connect|require|resource|downloadURL|updateURL)\b/, /(?:https?:)?\/\/[^\s]+\.(?:woff2?|ttf|css)(?:\s|['"])/, /\b(?:setInterval|setTimeout)\s*\(/, /(?:cookie|access_token|authorization)/i, /\.(?:fetch|reload|submit)\s*\(/]) {
             assert(!expression.test(source), `出现未经允许的功能：${expression}`);
         }
+        assert.deepEqual([...source.matchAll(/\b([A-Za-z_$][\w$]*)\.click\s*\(/g)].map(([, receiver]) => receiver), ['noteFileLink'],
+            '仅允许用户点击“下载 Markdown”按钮时启动文件下载');
         assert.equal(manifest.manifest_version, 3);
         assert.deepEqual(manifest.permissions, ['storage']);
         assert.deepEqual(manifest.content_scripts.flatMap(script => script.matches), ['https://aistudio.google.com/*']);
@@ -426,6 +428,30 @@ try {
         assert.equal(response.ok, true);
         assert(await production.getByRole('dialog', { name: '纸间阅读' }).isVisible());
         await production.getByRole('button', { name: '关闭阅读设置', exact: true }).click();
+    });
+    await check('弹窗消息一键切换阅读模式，写入失败时明确返回错误', async () => {
+        const toggled = await syntheticPage();
+        const sendToggle = () => toggled.evaluate(() => new Promise(resolve => {
+            const handled = window.__messageListeners[0]({ type: 'air:toggle-reading' }, {}, resolve);
+            if (handled !== true) throw new Error('异步切换必须保持消息响应通道');
+        }));
+        try {
+            assert(await toggled.locator('html').evaluate(el => el.hasAttribute('data-air-active')));
+            const disabled = await sendToggle();
+            assert.equal(disabled.ok, true);
+            assert.equal(disabled.enabled, false);
+            assert(!(await toggled.locator('html').evaluate(el => el.hasAttribute('data-air-active'))));
+            const enabled = await sendToggle();
+            assert.equal(enabled.ok, true);
+            assert.equal(enabled.enabled, true);
+            assert(await toggled.locator('html').evaluate(el => el.hasAttribute('data-air-active')));
+            await toggled.evaluate(() => { window.__storageWriteError = '测试：切换设置写入失败'; });
+            const failed = await sendToggle();
+            assert.equal(failed.ok, false);
+            assert.match(failed.error, /切换设置写入失败/);
+        } finally {
+            await toggled.close();
+        }
     });
     await check('生产域名与 SPA 路径判断使用合成对象验证，不访问 Google', async () => {
         assert(await production.locator('html').evaluate(el => el.hasAttribute('data-air-active')));

@@ -178,13 +178,34 @@ try {
         assert.equal(await page.locator('#air-reader-page-style').count(), 1);
     });
 
-    await check('真实 popup 文档连接活动对话并通过原生消息打开阅读设置', async () => {
+    await check('popup 一键切换阅读状态，开启和恢复均与页面样式同步', async () => {
+        let popup = await openPopup(extensionId, page);
+        assert.equal(await popup.locator('#toggle-reading').textContent(), '恢复原版显示');
+        assert.equal(await popup.locator('#toggle-reading').getAttribute('aria-pressed'), 'true');
+        await popup.locator('body').screenshot({ path: path.join(artifactDir, 'extension-popup.png') });
+        let popupClosed = popup.waitForEvent('close');
+        await popup.locator('#toggle-reading').click();
+        await popupClosed;
+        assert.equal(await page.locator('html').evaluate(element => element.hasAttribute('data-air-active')), false);
+
+        popup = await openPopup(extensionId, page);
+        assert.equal(await popup.locator('#toggle-reading').textContent(), '开启舒适阅读');
+        assert.equal(await popup.locator('#toggle-reading').getAttribute('aria-pressed'), 'false');
+        popupClosed = popup.waitForEvent('close');
+        await popup.locator('#toggle-reading').click();
+        await popupClosed;
+        assert.equal(await page.locator('html').evaluate(element => element.hasAttribute('data-air-active')), true);
+    });
+
+    await check('popup 设置入口仍可打开外观面板，面板按钮只报告展开状态', async () => {
         const popup = await openPopup(extensionId, page);
         try {
-            await popup.locator('body').screenshot({ path: path.join(artifactDir, 'extension-popup.png') });
-            await popup.locator('#open-settings').evaluate(button => button.click());
+            await popup.locator('#open-settings').click();
             await page.getByRole('dialog', { name: '纸间阅读', exact: true }).waitFor();
             assert(await page.getByRole('dialog', { name: '纸间阅读', exact: true }).isVisible());
+            const launcher = page.getByRole('button', { name: '阅读设置', exact: true });
+            assert.equal(await launcher.getAttribute('aria-expanded'), 'true');
+            assert.equal(await launcher.getAttribute('aria-pressed'), null);
             await page.getByRole('button', { name: '关闭阅读设置', exact: true }).click();
         } finally {
             if (!popup.isClosed()) await popup.close();

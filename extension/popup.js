@@ -2,6 +2,7 @@
 
 const status = document.getElementById('status');
 const buttons = [...document.querySelectorAll('button')];
+const toggle = document.getElementById('toggle-reading');
 
 function setBusy(busy) {
     for (const button of buttons) button.disabled = busy;
@@ -43,10 +44,22 @@ document.getElementById('record-note').addEventListener('click', () => activate(
 
 (async () => {
     try {
-        await sendToReader('air:get-state');
-        status.textContent = '已连接 AI Studio，可以调整外观或记录问答。';
+        const state = await sendToReader('air:get-state');
+        toggle.textContent = state.enabled ? '恢复原版显示' : '开启舒适阅读';
+        toggle.setAttribute('aria-label', toggle.textContent);
+        toggle.setAttribute('aria-pressed', String(state.enabled));
         setBusy(false);
+        if (state.error) {
+            status.textContent = state.error;
+            status.setAttribute('data-error', '');
+            toggle.disabled = true;
+        } else {
+            status.textContent = '已连接 AI Studio。可直接切换阅读模式，或调整外观与记录问答。';
+            status.removeAttribute('data-error');
+        }
     } catch (error) {
         showError(error);
     }
 })();
+
+toggle.addEventListener('click', () => activate('air:toggle-reading'));
